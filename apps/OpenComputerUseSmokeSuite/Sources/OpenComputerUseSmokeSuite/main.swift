@@ -191,8 +191,32 @@ enum OpenComputerUseSmokeSuite {
         }
     }
 
+    private static func checkWindowOptions(_ tools: [[String: Any]], virtualDisplay: Bool) throws {
+        let state = tools.first { $0["name"] as? String == "get_app_state" }
+        let schema = state?["inputSchema"] as? [String: Any]
+        let properties = schema?["properties"] as? [String: Any]
+        let windowID = properties?["window_id"] as? [String: Any]
+        try expect(windowID?["type"] as? String == "integer", "Window selection must work independently of virtual displays")
+        if virtualDisplay {
+            let placement = properties?["window_placement"] as? [String: Any]
+            try expect(placement?["enum"] as? [String] == ["keep", "agent_display", "restore"], "Missing virtual display placement options")
+        } else {
+            try expect(properties?["window_placement"] == nil, "Disabled virtual displays must hide window_placement")
+        }
+    }
+
     private static func runFullSmoke(serverURL: URL, appName: String) throws {
-        let client = try MCPClient(executableURL: serverURL, arguments: ["mcp"], environment: smokeServerEnvironment())
+        var environment = smokeServerEnvironment()
+        // Inspect the opt-in schema without creating a display or moving a real window.
+        environment["OPEN_COMPUTER_USE_VIRTUAL_DISPLAY_ENABLED"] = "true"
+        do {
+            let enabledClient = try MCPClient(executableURL: serverURL, arguments: ["mcp"], environment: environment)
+            defer { enabledClient.terminate() }
+            try enabledClient.initialize()
+            try checkWindowOptions(enabledClient.listTools(), virtualDisplay: true)
+        }
+        environment["OPEN_COMPUTER_USE_VIRTUAL_DISPLAY_ENABLED"] = "false"
+        let client = try MCPClient(executableURL: serverURL, arguments: ["mcp"], environment: environment)
         defer {
             client.terminate()
         }
@@ -200,8 +224,9 @@ enum OpenComputerUseSmokeSuite {
         try client.initialize()
 
         let tools = try client.listTools()
+        try checkWindowOptions(tools, virtualDisplay: false)
         let expectedTools: Set<String> = [
-            "list_apps", "get_app_state", "query", "click", "perform_secondary_action",
+            "list_apps", "list_windows", "get_app_state", "query", "click", "perform_secondary_action",
             "scroll", "drag", "type_text", "press_key", "set_value", "select_text",
         ]
         let toolNames = Set(tools.compactMap { $0["name"] as? String })
