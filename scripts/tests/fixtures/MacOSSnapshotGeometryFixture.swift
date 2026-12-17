@@ -2,11 +2,13 @@ import AppKit
 
 // Also decode PNG markers, keeping the runner dependency-free.
 if CommandLine.arguments.count > 2 && CommandLine.arguments[1] == "--pixels" {
-    let bitmap = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))!
+    // Full-size PNGs may carry the display ICC profile; compare markers in sRGB at both scales.
+    let source = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))!
+    let bitmap = source.converting(to: .sRGB, renderingIntent: .relativeColorimetric)!
     let points = stride(from: 3, to: CommandLine.arguments.count, by: 2).map { i -> [Int] in
         let x = min(bitmap.pixelsWide - 1, Int(Double(CommandLine.arguments[i])! * Double(bitmap.pixelsWide)))
         let y = min(bitmap.pixelsHigh - 1, Int(Double(CommandLine.arguments[i + 1])! * Double(bitmap.pixelsHigh)))
-        let color = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+        let color = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
         return [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
     }
     print(String(data: try JSONSerialization.data(withJSONObject: points), encoding: .utf8)!)

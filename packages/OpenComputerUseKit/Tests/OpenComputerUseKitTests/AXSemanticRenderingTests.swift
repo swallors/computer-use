@@ -197,6 +197,44 @@ final class AXSemanticRenderingTests: XCTestCase {
         assertAgentTargets(fixture, output, expected: [0, 1, 3, 4, 5])
         XCTAssertNotEqual(fixture.index(3, in: output.records), fixture.index(5, in: output.records))
     }
+    func testCollectionSamplingAndExplicitBudgets() {
+        let fixture = Fixture()
+        let list = fixture.add(10, role: "AXOutline", title: "Files")
+        fixture.nodes[0]!.children = [10, 11]
+        fixture.add(11, role: "AXButton", title: "Cancel").actions = ["AXPress"]
+        let rows = (100...228).map { fixture.add($0, role: "AXRow", title: "File \($0)").element }
+        list.attributes["AXRows"] = Array(rows.prefix(128)) as CFArray
+        let small = fixture.render()
+        XCTAssertNotNil(fixture.index(227, in: small.records))
+        XCTAssertFalse(small.lines.contains { $0.contains("large collection sampled") })
+
+        list.attributes["AXRows"] = rows as CFArray
+        list.attributes["AXSelectedRows"] = [rows[128], rows[128], fixture.nodes[11]!.element] as CFArray
+        list.attributes["AXVisibleRows"] = Array(rows[80...99]) as CFArray
+        let sampled = fixture.render()
+        XCTAssertTrue(sampled.lines.contains { $0.contains("large collection sampled") })
+        XCTAssertEqual(sampled.records.values.filter { $0.role == "AXRow" }.count, 16)
+        XCTAssertNotNil(fixture.index(228, in: sampled.records))
+        XCTAssertNotNil(fixture.index(180, in: sampled.records))
+        XCTAssertNotNil(fixture.index(11, in: sampled.records))
+        XCTAssertNil(fixture.index(100, in: sampled.records))
+        XCTAssertEqual(sampled.records.keys.sorted(), Array(0..<sampled.records.count))
+
+        let expanded = fixture.render(limits: .defaults.replacing(maxNodeCount: 1200))
+        XCTAssertEqual(expanded.records.values.filter { $0.role == "AXRow" }.count, 129)
+        XCTAssertFalse(expanded.lines.contains { $0.contains("large collection sampled") })
+        let fixed = fixture.render(limits: .defaults.replacing(maxCollectionChildren: 4))
+        XCTAssertEqual(fixed.records.values.filter { $0.role == "AXRow" }.count, 4)
+        XCTAssertNotNil(fixture.index(100, in: fixed.records))
+        XCTAssertNil(fixture.index(228, in: fixed.records))
+
+        list.attributes["AXSelectedRows"] = nil
+        list.attributes["AXVisibleRows"] = nil
+        let fallback = fixture.render()
+        XCTAssertNotNil(fixture.index(100, in: fallback.records))
+        XCTAssertNil(fixture.index(116, in: fallback.records))
+    }
+
     func testLargeEarlyCollectionCannotStarveLaterNestedButtons() {
         let fixture = Fixture()
         let list = fixture.add(10, role: "AXList", title: "Files")

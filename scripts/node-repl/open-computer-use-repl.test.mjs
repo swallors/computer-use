@@ -103,6 +103,21 @@ test("app-bound API composes actions and state in one js call", async () => {
 });
 
 for (const Session of [PersistentJavaScriptSession, WorkerJavaScriptSession]) {
+  test(`${Session.name}: inputSequence dispatches once and rejects unsupported keys before input`, async t => {
+    const native = mockNative();
+    const session = new Session({ native });
+    t.after(() => session.close?.());
+    const result = await session.run(`var edits = await cua.getApp("Text", {initialState:false});
+      await edits.getAXState({windowId:12,emit:false});
+      await edits.inputSequence([{text:"测试AB"},{key:"backspace"},{text:"Z"}]);`);
+    assert.equal(result.isError, false, result.content.at(-1)?.text);
+    assert.deepEqual(structuredClone(native.calls[1]), {name:"input_sequence", arguments:{app:"Text",
+      steps:[{text:"测试AB"},{key:"backspace"},{text:"Z"}]}});
+    const invalid = await session.run('await edits.inputSequence([{text:"A"},{key:"Enter"}]);');
+    assert.equal(invalid.isError, true);
+    assert.equal(native.calls.length, 2);
+  });
+
   test(`${Session.name}: selective observation is explicit and legacy calls keep their arguments`, async t => {
     const native = mockNative();
     const session = new Session({ native });
@@ -150,7 +165,7 @@ test("app-bound API forwards explicitly enabled background-operation options", a
   const session = new PersistentJavaScriptSession({ native });
   const result = await session.run(`
     var backgroundApp = await cua.getApp("Text");
-    await backgroundApp.getAXState({ emit: false, textLimit: "max", maxTreeNodes: 42, maxTreeDepth: 7, windowPlacement: "agent_display" });
+    await backgroundApp.getAXState({ emit: false, textLimit: "max", maxTreeNodes: 42, maxCollectionChildren: 4, maxTreeDepth: 7, windowPlacement: "agent_display" });
     await backgroundApp.getScreenshot({ emit: false, windowPlacement: "keep" });
     await backgroundApp.getAXStateAndScreenshot({ emit: false, windowPlacement: "restore" });
     await backgroundApp.typeText("hello", { keyMethod: "sky_key" });
@@ -165,6 +180,7 @@ test("app-bound API forwards explicitly enabled background-operation options", a
       app: "Text",
       text_limit: "max",
       max_tree_nodes: 42,
+      max_collection_children: 4,
       max_tree_depth: 7,
       window_placement: "agent_display",
     },
@@ -365,10 +381,10 @@ test("lightweight app binding queries and acts across persistent JS calls withou
     return textResult(JSON.stringify({ matches: [{ index: 1000001, title: "Send" }], truncated: false, stop_reason: "complete", visited_nodes: 3, window_id: 12 }));
   };
   const session = new PersistentJavaScriptSession({ native });
-  let result = await session.run(`var queriedApp = await cua.getApp("Text", { initialState: false }); var found = await queriedApp.query({ text: "Send", role: "button", exact: true, maxNodes: 50, windowId: 12 }); nodeRepl.write(found);`);
+  let result = await session.run(`var queriedApp = await cua.getApp("Text", { initialState: false }); var found = await queriedApp.query({ text: "Send", role: "button", exact: true, labelsOnly: true, maxNodes: 50, windowId: 12 }); nodeRepl.write(found);`);
   assert.equal(result.isError, false, result.content.at(-1).text);
   assert.deepEqual(native.calls.map(c => c.name), ["query"]);
-  assert.deepEqual(native.calls[0].arguments, { app: "Text", text: "Send", role: "button", exact: true, limit: undefined, max_nodes: 50, window_id: 12 });
+  assert.deepEqual(native.calls[0].arguments, { app: "Text", text: "Send", role: "button", exact: true, labels_only: true, limit: undefined, max_nodes: 50, window_id: 12 });
   result = await session.run(`await queriedApp.click(found.matches[0].index);`);
   assert.equal(result.isError, false);
   assert.equal(native.calls.at(-1).arguments.element_index, 1000001);

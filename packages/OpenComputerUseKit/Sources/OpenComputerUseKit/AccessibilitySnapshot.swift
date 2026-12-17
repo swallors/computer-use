@@ -60,21 +60,28 @@ public struct AccessibilityTreeLimits: Equatable, Sendable {
     public static let defaultMaxDepth = 64
     public static let defaults = AccessibilityTreeLimits(
         maxNodeCount: defaultMaxNodeCount,
-        maxDepth: defaultMaxDepth
+        maxDepth: defaultMaxDepth,
+        adaptiveCollections: true
     )
 
     public let maxNodeCount: Int
     public let maxDepth: Int
+    public let maxCollectionChildren: Int?
+    let adaptiveCollections: Bool
 
-    public init(maxNodeCount: Int = defaultMaxNodeCount, maxDepth: Int = defaultMaxDepth) {
+    public init(maxNodeCount: Int = defaultMaxNodeCount, maxDepth: Int = defaultMaxDepth, maxCollectionChildren: Int? = nil, adaptiveCollections: Bool = false) {
         self.maxNodeCount = maxNodeCount
         self.maxDepth = maxDepth
+        self.maxCollectionChildren = maxCollectionChildren
+        self.adaptiveCollections = adaptiveCollections && maxCollectionChildren == nil
     }
 
-    public func replacing(maxNodeCount: Int? = nil, maxDepth: Int? = nil) -> AccessibilityTreeLimits {
+    public func replacing(maxNodeCount: Int? = nil, maxDepth: Int? = nil, maxCollectionChildren: Int? = nil) -> AccessibilityTreeLimits {
         AccessibilityTreeLimits(
             maxNodeCount: maxNodeCount ?? self.maxNodeCount,
-            maxDepth: maxDepth ?? self.maxDepth
+            maxDepth: maxDepth ?? self.maxDepth,
+            maxCollectionChildren: maxCollectionChildren ?? self.maxCollectionChildren,
+            adaptiveCollections: adaptiveCollections && maxNodeCount == nil
         )
     }
 }
@@ -919,6 +926,7 @@ private struct TreeRenderer {
     var records: [Int: ElementRecord] = [:]
     var identifierIndex: [String: String] = [:]
     var focusedSummary: String?
+    private var sampledCollection = false
     private var selected: Set<TraversalElementKey> = []
     private var rendered: Set<TraversalElementKey> = []
     private var plannedChildren: [TraversalElementKey: [AXUIElement]] = [:]
@@ -928,9 +936,12 @@ private struct TreeRenderer {
     }
 
     mutating func render(_ root: AXUIElement) {
+        sampledCollection = false
         let truncated = plan(root)
         renderSelected(root)
-        if truncated { lines.append("[Accessibility tree truncated: prioritized visible controls; some nodes were omitted.]") }
+        if sampledCollection {
+            lines.append("[Accessibility tree truncated: large collection sampled. Set max_tree_nodes explicitly to expand within the node budget.]")
+        } else if truncated { lines.append("[Accessibility tree truncated: prioritized visible controls; some nodes were omitted.]") }
     }
 
     // Discover before rendering: a large early list cannot consume the output budget
@@ -981,7 +992,12 @@ private struct TreeRenderer {
             // Duplicate and skipped entries still cost provider traversal work.
             scanned += raw.inspected - raw.children.count
             plannedChildren[key] = raw.children
-            for child in raw.children { enqueue(.init(node: child, depth: work.depth + 1, inCollection: collection, viewport: viewport)) }
+            let textOnly = role == kAXRowRole as String && !raw.children.isEmpty
+                && boolValue(of: work.node, attribute: kAXSelectedAttribute) != true
+            for child in raw.children {
+                if textOnly { AXSnapshotReadCache.current?.prepareRowText(child) }
+                enqueue(.init(node: child, depth: work.depth + 1, inCollection: collection, viewport: viewport))
+            }
         }
         return truncated || queues.indices.contains { offsets[$0] < queues[$0].count }
     }
@@ -1252,10 +1268,48 @@ private struct TreeRenderer {
         (plannedChildren[.init(element: element)] ?? []).filter { selected.contains(.init(element: $0)) }
     }
 
-    private func rawChildren(of element: AXUIElement, limit: Int, truncated: inout Bool) -> (children: [AXUIElement], inspected: Int) {
+    private mutating func rawChildren(of element: AXUIElement, limit: Int, truncated: inout Bool) -> (children: [AXUIElement], inspected: Int) {
         let role = stringValue(of: element, attribute: kAXRoleAttribute)
+        // Bound discovery before fetching each row's role, geometry and descendants.
+        // Keep the global node budget available to siblings such as dialog buttons.
+        let limit = usesRowsAsPrimaryRole(role)
+            ? min(limit, context.treeLimits.maxCollectionChildren ?? limit) : limit
         let rows = copyArray(element, attribute: kAXRowsAttribute) ?? []
         let visible = copyArray(element, attribute: axVisibleChildrenAttribute) ?? []
+        // AXVisibleChildren can contain thousands of offscreen rows. Prefer the
+        // provider's current viewport and keep selected rows when space permits.
+        let primary = visible.isEmpty ? rows : visible
+        if context.treeLimits.adaptiveCollections, usesRowsAsPrimaryRole(role), primary.count > 128 {
+            sampledCollection = true
+            truncated = true
+            guard limit > 0 else { return ([], 0) }
+            let cap = min(16, limit)
+            let selectedRows = copyArray(element, attribute: kAXSelectedRowsAttribute) ?? []
+            let viewport = copyArray(element, attribute: kAXVisibleRowsAttribute) ?? []
+            var seen: Set<TraversalElementKey> = []
+            var page: [AXUIElement] = []
+            // Bound auxiliary storage even when the provider exposes millions of rows.
+            let candidates = Set((Array(selectedRows.prefix(4)) + Array(viewport.prefix(cap))).map {
+                TraversalElementKey(element: $0)
+            })
+            var members = Set(primary.prefix(cap).map { TraversalElementKey(element: $0) })
+            if !candidates.isSubset(of: members) {
+                for child in primary.dropFirst(cap) {
+                    let key = TraversalElementKey(element: child)
+                    if candidates.contains(key) {
+                        members.insert(key)
+                        if candidates.isSubset(of: members) { break }
+                    }
+                }
+            }
+            for source in [Array(selectedRows.prefix(4)), viewport, primary] {
+                for child in source.prefix(cap) where page.count < cap {
+                    let key = TraversalElementKey(element: child)
+                    if members.contains(key), seen.insert(key).inserted { page.append(child) }
+                }
+            }
+            return (page, page.count)
+        }
         let attributes = childTraversalAttributes(role: role, hasRows: !rows.isEmpty, hasVisibleChildren: !visible.isEmpty)
         var children: [AXUIElement] = []
         var inspected = 0
@@ -2339,6 +2393,7 @@ private func descendantTexts(
         return []
     }
 
+    AXSnapshotReadCache.current?.prepareRowText(element)
     var values: [String] = []
     let role = stringValue(of: element, attribute: kAXRoleAttribute) ?? ""
     if role == kAXStaticTextRole as String || role == kAXTextFieldRole as String {
@@ -2452,6 +2507,7 @@ enum TargetedAX {
         var role: String?
         var limit: Int
         var maxNodes: Int
+        var labelsOnly = false
     }
 
     struct WindowContext {
@@ -2578,6 +2634,9 @@ extension SnapshotBuilder {
         let scan = batchScan(element)
         guard scan.role == record.role,
               displayIdentifier(scan.identifier) == record.identifier,
+              // A broad query can still match a relabelled button (e.g. Play → Pause).
+              // A stale handle must not invoke its new action.
+              scan.role != "AXButton" || record.title == (scan.title ?? scan.description).map({ String($0.prefix(1000)) }),
               targetedRecordMatches(criteria, role: scan.role, title: scan.title, description: scan.description, value: scan.value),
               let frame = scan.globalFrame, !frame.isEmpty, frame.intersects(bounds) else {
             throw ComputerUseError.stateUnavailable("Query target changed or its current position is unavailable; run query again")
@@ -2680,7 +2739,9 @@ extension SnapshotBuilder {
     static func targetedSearch(_ criteria: TargetedAX.Criteria, in context: TargetedAX.WindowContext) throws -> TargetedAX.SearchResult {
         let deadline = ProcessInfo.processInfo.systemUptime + 2
         let expired = { ProcessInfo.processInfo.systemUptime >= deadline }
-        var scans: [AXSearchNode: NodeScan] = [:]
+        // boundedTargetedWalk calls children synchronously after inspecting this node.
+        // Retain no labels or values from unmatched nodes beyond their inspection.
+        var currentRole: String?
         var records: [AXSearchNode: ElementRecord] = [:]
         var textTruncated = false
         var clip: CGRect?
@@ -2688,9 +2749,9 @@ extension SnapshotBuilder {
         let result = try boundedTargetedWalk(root: root, maxNodes: criteria.maxNodes, limit: criteria.limit,
                                             expired: expired, inspect: { node in
             AXUIElementSetMessagingTimeout(node.element, 0.05)
-            let scan = batchScan(node.element)
+            let scan = batchScan(node.element, labelsOnly: criteria.labelsOnly)
             guard scan.role != nil else { throw ComputerUseError.stateUnavailable("AX node could not be read") }
-            scans[node] = scan
+            currentRole = scan.role
             if node == root { clip = scan.globalFrame }
             let visible = scan.globalFrame.map { frame in frame.isEmpty || clip.map { frame.intersects($0) } ?? true } ?? true
             if visible, criteria.text != nil, [scan.title, scan.description, scan.value].contains(where: { ($0?.count ?? 0) > 1000 }) { textTruncated = true }
@@ -2699,7 +2760,7 @@ extension SnapshotBuilder {
             return (matches, visible)
         }, children: { node, remaining in
             guard !expired() else { return ([], true) }
-            let role = scans[node]?.role
+            let role = currentRole
             let attributes = role.map { largeContainerRoles.contains($0) } == true
                 ? [axVisibleChildrenAttribute, kAXChildrenAttribute as String]
                 : [kAXChildrenAttribute as String, "AXContents"]
@@ -2744,7 +2805,7 @@ extension SnapshotBuilder {
 
     /// Read the scan attributes in a single `AXUIElementCopyMultipleAttributeValues`
     /// IPC call (falls back to individual reads if the batch call is unsupported).
-    private static func batchScan(_ element: AXUIElement) -> NodeScan {
+    private static func batchScan(_ element: AXUIElement, labelsOnly: Bool = false) -> NodeScan {
         var values: CFArray?
         let error = AXUIElementCopyMultipleAttributeValues(
             element,
@@ -2764,7 +2825,7 @@ extension SnapshotBuilder {
         }
         func str(_ i: Int) -> String? { (raw[i] as? String).map { String($0.prefix(1001)) } }
         // Password classification precedes any value request, including batch fallback.
-        let value = isSecureTextField(subrole: str(6)) ? nil
+        let value = labelsOnly || isSecureTextField(subrole: str(6)) ? nil
             : stringValue(of: element, attribute: kAXValueAttribute).map { String($0.prefix(1001)) }
         return NodeScan(
             role: str(0), title: str(1), description: str(2),
@@ -2829,7 +2890,7 @@ func targetedRecordMatches(
         return false
     }
     if let wantedText = criteria.text, !wantedText.isEmpty {
-        let fields = [title, description, value]
+        let fields = [title, description, criteria.labelsOnly ? nil : value]
         let hit = fields.contains { field in
             guard let field else { return false }
             if criteria.exact {

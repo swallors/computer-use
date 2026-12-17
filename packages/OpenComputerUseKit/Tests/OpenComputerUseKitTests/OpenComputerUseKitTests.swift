@@ -132,10 +132,10 @@ final class OpenComputerUseKitTests: XCTestCase {
             .snapshot(app: "TextEdit", textLimit: .max)
         )
         XCTAssertEqual(
-            try parseOpenComputerUseCLI(arguments: ["snapshot", "--max-tree-nodes", "3000", "--max-tree-depth", "96", "TextEdit"]),
+            try parseOpenComputerUseCLI(arguments: ["snapshot", "--max-tree-nodes", "3000", "--max-tree-depth", "96", "--max-collection-children", "4", "TextEdit"]),
             .snapshot(
                 app: "TextEdit",
-                treeLimits: AccessibilityTreeLimits(maxNodeCount: 3000, maxDepth: 96)
+                treeLimits: AccessibilityTreeLimits(maxNodeCount: 3000, maxDepth: 96, maxCollectionChildren: 4)
             )
         )
         XCTAssertEqual(
@@ -287,14 +287,25 @@ final class OpenComputerUseKitTests: XCTestCase {
         XCTAssertEqual(renderedCoordinate(CGFloat(Int64.max)), "?")
     }
 
+    func testInputSequenceRejectsInvalidTailBeforeDispatch() throws {
+        XCTAssertEqual(try TextEditStep.parse([["text": "中文🙂"], ["key": "backspace"]]).count, 2)
+        XCTAssertThrowsError(try TextEditStep.parse([["text": "A"], ["key": "return"]]))
+        XCTAssertThrowsError(try TextEditStep.parse([["key": "backspace"]]))
+        XCTAssertThrowsError(try TextEditStep.parse([["text": "A"], ["key": "backspace"], ["key": "backspace"]]))
+        XCTAssertThrowsError(try TextEditStep.parse([["text": "a\nb"]]))
+        XCTAssertThrowsError(try TextEditStep.parse(Array(repeating: ["text": "A"], count: 17)))
+        XCTAssertThrowsError(try TextEditStep.parse([["text": String(repeating: "🙂", count: 513)]]))
+    }
+
     func testToolDefinitionCount() {
-        XCTAssertEqual(ToolDefinitions.all.count, 12)
+        XCTAssertEqual(ToolDefinitions.all.count, 13)
         XCTAssertEqual(
             ToolDefinitions.all.map(\.name).sorted(),
             [
                 "click",
                 "drag",
                 "get_app_state",
+                "input_sequence",
                 "list_apps",
                 "list_windows",
                 "perform_secondary_action",
@@ -842,6 +853,7 @@ final class OpenComputerUseKitTests: XCTestCase {
         XCTAssertEqual(textLimitAnyOf?[1]["type"] as? String, "string")
         XCTAssertEqual(textLimitAnyOf?[1]["enum"] as? [String], ["max"])
         XCTAssertEqual(getAppStateProperties?["max_tree_nodes"]?["type"] as? String, "integer")
+        XCTAssertEqual(getAppStateProperties?["max_collection_children"]?["minimum"] as? Int, 1)
         XCTAssertEqual(getAppStateProperties?["max_tree_nodes"]?["minimum"] as? Int, 1)
         XCTAssertEqual(getAppStateProperties?["max_tree_depth"]?["type"] as? String, "integer")
         XCTAssertEqual(getAppStateProperties?["max_tree_depth"]?["minimum"] as? Int, 1)
@@ -2028,6 +2040,31 @@ final class OpenComputerUseKitTests: XCTestCase {
                 )
             }
         }
+    }
+
+    func testSkyClickGeometryRejectsMovedResizedOrReplacedWindows() {
+        let bounds = CGRect(x: -700, y: 32, width: 500, height: 400)
+        let target = SkyClickTarget(screenPoint: CGPoint(x: -650, y: 82), windowPoint: CGPoint(x: 50, y: 50),
+                                    windowBounds: bounds, windowID: 321, pid: 1234)
+        var info: [String: Any] = [
+            kCGWindowNumber as String: 321,
+            kCGWindowOwnerPID as String: 1234,
+            kCGWindowIsOnscreen as String: false,
+        ]
+        XCTAssertFalse(skyClickGeometryMatches(target, info: nil))
+        XCTAssertFalse(skyClickGeometryMatches(target, info: info))
+        func matches(_ frame: CGRect) -> Bool {
+            info[kCGWindowBounds as String] = frame.dictionaryRepresentation
+            return skyClickGeometryMatches(target, info: info)
+        }
+        XCTAssertTrue(matches(bounds))
+        XCTAssertTrue(matches(bounds.offsetBy(dx: 0.5, dy: -0.5)))
+        XCTAssertFalse(matches(bounds.offsetBy(dx: 1, dy: 0)))
+        XCTAssertFalse(matches(bounds.offsetBy(dx: 0, dy: -1)))
+        XCTAssertFalse(matches(bounds.insetBy(dx: 0, dy: 10)))
+        XCTAssertFalse(matches(.zero))
+        info[kCGWindowOwnerPID as String] = 4321
+        XCTAssertFalse(matches(bounds))
     }
 
     func testSkyClickWindowValidationRequiresMatchingOwner() {

@@ -62,10 +62,10 @@ final class TargetedQuerySafetyTests: XCTestCase {
         XCTAssertEqual(try validatedQueryString("Send", key: "text"), "Send")
         XCTAssertThrowsError(try validatedQueryString(3, key: "text"))
         XCTAssertThrowsError(try validatedQueryString(String(repeating: "x", count: 1001), key: "text"))
-        XCTAssertTrue(try validatedQueryExact(true))
-        XCTAssertFalse(try validatedQueryExact(nil))
-        XCTAssertThrowsError(try validatedQueryExact(1))
-        XCTAssertThrowsError(try validatedQueryExact("true"))
+        XCTAssertTrue(try validatedQueryBoolean(true, key: "exact"))
+        XCTAssertFalse(try validatedQueryBoolean(nil, key: "exact"))
+        XCTAssertThrowsError(try validatedQueryBoolean(1, key: "exact"))
+        XCTAssertThrowsError(try validatedQueryBoolean("true", key: "exact"))
     }
 
     func testRegistryRejectsWrongAppAndRestartedProcess() throws {

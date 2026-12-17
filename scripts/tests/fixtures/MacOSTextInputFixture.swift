@@ -155,7 +155,7 @@ final class Controller {
         }
         let range = view.selectedRange()
         let data = try! JSONSerialization.data(withJSONObject: [
-            "serial": serial, "view": view.string, "field": field.stringValue, "secure": secure.stringValue, "secretReads": secure.secretReads, "sheet": sheetField.stringValue,
+            "window": window.windowNumber, "serial": serial, "view": view.string, "field": field.stringValue, "secure": secure.stringValue, "secretReads": secure.secretReads, "sheet": sheetField.stringValue,
             "selection": [range.location, range.length], "target": target,
             "valueWrites": view.valueWrites, "selectedWrites": view.selectedWrites])
         try? data.write(to: stateURL, options: .atomic)

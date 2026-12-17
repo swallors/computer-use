@@ -204,7 +204,7 @@ public func openComputerUseHelpText(command: String? = nil) -> String {
     case "snapshot":
         return """
         Usage:
-          open-computer-use snapshot [--include-ax true|false] [--include-screenshot true|false] [--text-limit <positive-int|max>] [--max-tree-nodes <positive-int>] [--max-tree-depth <positive-int>] <app>
+          open-computer-use snapshot [--include-ax true|false] [--include-screenshot true|false] [--text-limit <positive-int|max>] [--max-tree-nodes <positive-int>] [--max-collection-children <positive-int>] [--max-tree-depth <positive-int>] <app>
 
         Arguments:
           <app>                App name or bundle identifier to inspect.
@@ -213,7 +213,8 @@ public func openComputerUseHelpText(command: String? = nil) -> String {
           --include-ax         Include AX/focus/selection (true by default). False invalidates prior indexes.
           --include-screenshot Include screenshot capture (true by default). At least one channel must be true.
           --text-limit         Override the default 500 character text limit. Use `max` for full text.
-          --max-tree-nodes     Override the default 1200 node accessibility tree budget.
+          --max-tree-nodes     Override the 1200 node budget and disable automatic row sampling.
+          --max-collection-children  Limit direct child entries inspected per collection.
           --max-tree-depth     Override the default 64 level accessibility tree depth.
 
         Print the current accessibility snapshot for the target app.
@@ -336,6 +337,7 @@ private func parseSnapshot(arguments: [String]) throws -> OpenComputerUseCLIComm
     var app: String?
     var textLimit = SnapshotTextLimit.defaults
     var maxTreeNodes: Int?
+    var maxCollectionChildren: Int?
     var maxTreeDepth: Int?
 
     var index = 0
@@ -361,6 +363,12 @@ private func parseSnapshot(arguments: [String]) throws -> OpenComputerUseCLIComm
                 throw OpenComputerUseCLIError(message: "--max-tree-nodes requires a positive integer value", helpCommand: "snapshot")
             }
             maxTreeNodes = try parsePositiveIntegerOption(arguments[index], option: "--max-tree-nodes")
+        case "--max-collection-children":
+            index += 1
+            guard index < arguments.count else {
+                throw OpenComputerUseCLIError(message: "--max-collection-children requires a positive integer value", helpCommand: "snapshot")
+            }
+            maxCollectionChildren = try parsePositiveIntegerOption(arguments[index], option: "--max-collection-children")
         case "--max-tree-depth":
             index += 1
             guard index < arguments.count else {
@@ -395,7 +403,8 @@ private func parseSnapshot(arguments: [String]) throws -> OpenComputerUseCLIComm
         textLimit: textLimit,
         treeLimits: AccessibilityTreeLimits.defaults.replacing(
             maxNodeCount: maxTreeNodes,
-            maxDepth: maxTreeDepth
+            maxDepth: maxTreeDepth,
+            maxCollectionChildren: maxCollectionChildren
         ),
         observation: observation
     )

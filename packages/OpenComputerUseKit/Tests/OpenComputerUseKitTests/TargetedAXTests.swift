@@ -29,6 +29,13 @@ final class TargetedAXTests: XCTestCase {
         XCTAssertFalse(targetedRecordMatches(c, role: "AXButton", title: "Send", description: nil, value: "hi"))
     }
 
+    func testLabelOnlySkipsValueMatches() {
+        var c = criteria(text: "Compose", exact: true)
+        c.labelsOnly = true
+        XCTAssertTrue(targetedRecordMatches(c, role: "AXButton", title: nil, description: "Compose", value: nil))
+        XCTAssertFalse(targetedRecordMatches(c, role: "AXTextField", title: nil, description: nil, value: "Compose"))
+    }
+
     func testExactRequiresFullMatch() {
         let c = criteria(text: "Compose", exact: true)
         XCTAssertTrue(targetedRecordMatches(c, role: "AXButton", title: "compose", description: nil, value: nil))

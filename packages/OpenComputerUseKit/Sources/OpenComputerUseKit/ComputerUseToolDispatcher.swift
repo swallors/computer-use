@@ -62,7 +62,8 @@ public final class ComputerUseToolDispatcher {
                 app: requireString("app", in: arguments),
                 text: try validatedQueryString(arguments["text"], key: "text"),
                 role: try validatedQueryString(arguments["role"], key: "role"),
-                exact: try validatedQueryExact(arguments["exact"]),
+                exact: try validatedQueryBoolean(arguments["exact"], key: "exact"),
+                labelsOnly: try validatedQueryBoolean(arguments["labels_only"], key: "labels_only"),
                 limit: try optionalPositiveInt("limit", in: arguments) ?? 20,
                 maxNodes: try optionalPositiveInt("max_nodes", in: arguments) ?? 500,
                 windowID: try validatedQueryWindowID(arguments["window_id"])
@@ -74,7 +75,8 @@ public final class ComputerUseToolDispatcher {
                 textLimit: try optionalTextLimit("text_limit", in: arguments) ?? .defaults,
                 treeLimits: AccessibilityTreeLimits.defaults.replacing(
                     maxNodeCount: try optionalPositiveInt("max_tree_nodes", in: arguments),
-                    maxDepth: try optionalPositiveInt("max_tree_depth", in: arguments)
+                    maxDepth: try optionalPositiveInt("max_tree_depth", in: arguments),
+                    maxCollectionChildren: try optionalPositiveInt("max_collection_children", in: arguments)
                 ),
                 windowPlacement: try parseWindowPlacement(optionalString("window_placement", in: arguments)),
                 observation: SnapshotObservationOptions(
@@ -117,6 +119,8 @@ public final class ComputerUseToolDispatcher {
                 toX: requireDouble("to_x", in: arguments),
                 toY: requireDouble("to_y", in: arguments)
             )
+        case "input_sequence":
+            return try service.inputSequence(app: requireString("app", in: arguments), steps: TextEditStep.parse(arguments["steps"]))
         case "type_text":
             return try service.typeText(
                 app: requireString("app", in: arguments),
@@ -282,6 +286,10 @@ public final class ComputerUseToolDispatcher {
     }
 
     private func positiveInt(from value: Any, key: String, expectedDescription: String) throws -> Int {
+        // JSON booleans also bridge to Int and Double through NSNumber.
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+            throw ComputerUseError.invalidArguments("\(key) must be \(expectedDescription)")
+        }
         if let integer = value as? Int {
             return try validatePositiveInt(integer, key: key, expectedDescription: expectedDescription)
         }
@@ -291,9 +299,6 @@ public final class ComputerUseToolDispatcher {
         }
 
         if let number = value as? NSNumber {
-            if CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() {
-                throw ComputerUseError.invalidArguments("\(key) must be \(expectedDescription)")
-            }
             return try validatePositiveWholeNumber(number.doubleValue, key: key, expectedDescription: expectedDescription)
         }
 
@@ -305,11 +310,11 @@ public final class ComputerUseToolDispatcher {
             throw ComputerUseError.invalidArguments("\(key) must be \(expectedDescription)")
         }
 
-        guard value >= Double(Int.min), value <= Double(Int.max) else {
+        guard let integer = Int(exactly: value) else {
             throw ComputerUseError.invalidArguments("\(key) is outside the supported integer range")
         }
 
-        return try validatePositiveInt(Int(value), key: key, expectedDescription: expectedDescription)
+        return try validatePositiveInt(integer, key: key, expectedDescription: expectedDescription)
     }
 
     private func validatePositiveInt(_ value: Int, key: String, expectedDescription: String) throws -> Int {
@@ -510,10 +515,35 @@ func validatedQueryString(_ value: Any?, key: String) throws -> String? {
     return string
 }
 
-func validatedQueryExact(_ value: Any?) throws -> Bool {
+func validatedQueryBoolean(_ value: Any?, key: String) throws -> Bool {
     guard let value else { return false }
     guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-        throw ComputerUseError.invalidArguments("exact must be true or false")
+        throw ComputerUseError.invalidArguments("\(key) must be true or false")
     }
     return number.boolValue
+}
+
+enum TextEditStep {
+    case text(String)
+    case backspace
+
+    static func parse(_ raw: Any?) throws -> [Self] {
+        let invalid = ComputerUseError.invalidArguments("input_sequence requires 1–16 single-line text or backspace steps, at most 1024 UTF-16 units. Backspace may only remove text added in this sequence.")
+        guard let entries = raw as? [[String: Any]], (1...16).contains(entries.count) else { throw invalid }
+        var inserted = ""
+        var units = 0
+        return try entries.map { entry in
+            guard entry.count == 1 else { throw invalid }
+            if let text = entry["text"] as? String, !text.isEmpty,
+               text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil {
+                units += text.utf16.count
+                guard units <= 1024, text.allSatisfy({ $0.utf16.count <= InputSimulation.maxKeyboardUnicodeChunkLength }) else { throw invalid }
+                inserted += text
+                return .text(text)
+            }
+            guard entry["key"] as? String == "backspace", !inserted.isEmpty else { throw invalid }
+            inserted.removeLast()
+            return .backspace
+        }
+    }
 }

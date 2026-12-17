@@ -138,9 +138,9 @@ enum SkyKeyboardDispatcher {
         }
     }
 
-    private static func deliver(
+    static func deliver(
         to target: SkyKeyboardTarget,
-        spi: SkyLightSPI,
+        spi: SkyLightSPI = .shared,
         _ body: () throws -> Void
     ) throws {
         try requireUsableComputerUseSession()

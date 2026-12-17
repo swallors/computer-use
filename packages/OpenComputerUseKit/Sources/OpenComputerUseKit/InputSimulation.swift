@@ -309,6 +309,13 @@ enum InputSimulation {
     }
 
     static func pressKey(_ specification: String, pid: pid_t) throws {
+        try postKey(specification, pid: pid)
+        if InputTiming.pressKeySettle > 0 {
+            Thread.sleep(forTimeInterval: InputTiming.pressKeySettle)
+        }
+    }
+
+    static func postKey(_ specification: String, pid: pid_t) throws {
         try requireUsableComputerUseSession()
         let parsed = try KeyPressParser.parse(specification)
         var activeFlags: CGEventFlags = []
@@ -341,10 +348,6 @@ enum InputSimulation {
             event.flags = activeFlags
             event.postToPid(pid)
             activeFlags.remove(modifier.flag)
-        }
-
-        if InputTiming.pressKeySettle > 0 {
-            Thread.sleep(forTimeInterval: InputTiming.pressKeySettle)
         }
     }
 

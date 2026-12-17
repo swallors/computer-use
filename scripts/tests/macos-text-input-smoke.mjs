@@ -56,10 +56,46 @@ try {
   await waitFor(()=>existsSync(statePath));
   native = new JsonLinePeer({command:nativePath,args:['mcp'],env});
   await native.initialize();
+  await reset({target:'field', text:'prefix', selection:[6,0]});
+  const bind = () => call('get_app_state',{window_id:state().window,include_screenshot:false});
+  const steps = [{text:'测试AB'},{key:'backspace'},{text:'Z'}];
+  await call('input_sequence',{steps},true);
+  await bind();
+  await call('input_sequence',{steps:[{text:'x'},{key:'return'}]},true);
+  assert.equal(state().field,'prefix');
+  const edited = await call('input_sequence',{steps});
+  assert.equal(text(edited),'ok');
+  await waitFor(()=>state().field==='prefix测试AZ');
+  await configure({target:'field',selection:[0,1]});
+  await call('input_sequence',{steps},true);
+  await configure({target:'field',selection:[0,0]});
+  await call('input_sequence',{steps},true);
+  assert.equal(state().field,'prefix测试AZ');
+  await configure({target:'secure',exposeSecureValue:true});
+  await bind();
+  const beforeSecure = state().secure;
+  await call('input_sequence',{steps},true);
+  await configure({target:'secure'});
+  assert.equal(state().secure,beforeSecure);
+  assert.equal(state().secretReads,0);
+  console.log('Bound edit sequence, invalid tail, selection, caret and secure-field checks passed.');
+
   await reset();
   await call('type_text',{text:'X'});
   await expectView('X world');
   console.log('Selection replacement passed.');
+
+  // The REPL opts out of implicit snapshots. Verify delivery separately from the reply.
+  await reset({selection:[11,0]});
+  const typed = await call('type_text', {text:'Z', key_method:'sky_key'});
+  assert.equal(text(typed), 'ok');
+  assert.equal(typed.content.length, 1);
+  await expectView('hello worldZ');
+  const erased = await call('press_key', {key:'backspace', key_method:'sky_key'});
+  assert.equal(text(erased), 'ok');
+  assert.equal(erased.content.length, 1);
+  await expectView('hello world');
+  console.log('Sky key input and backspace without implicit snapshots passed.');
 
   await reset();
   await call('type_text',{text:''},true);

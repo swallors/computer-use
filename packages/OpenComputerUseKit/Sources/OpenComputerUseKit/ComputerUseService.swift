@@ -1174,10 +1174,7 @@ public final class ComputerUseService {
         if keyMethod == .skyKey {
             let target = try skyKeyTarget(for: snapshot)
             try InputSimulation.typeTextWithSkyLight(text, windowID: target.windowID, pid: target.pid)
-            return snapshotResult(
-                for: try refreshBoundSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
-                style: .actionResult
-            )
+            return try actionResult(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod))
         }
 
         // The focus now, not at the snapshot's read: a key since then (⌘S opening a save sheet,
@@ -1225,16 +1222,118 @@ public final class ComputerUseService {
 
         if keyMethod == .skyKey {
             let target = try skyKeyTarget(for: snapshot)
-            try InputSimulation.pressKeyWithSkyLight(key, windowID: target.windowID, pid: target.pid)
-            return snapshotResult(
-                for: try refreshBoundSnapshot(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod)),
-                style: .actionResult
-            )
+            if key == "backspace", ProcessInfo.processInfo.environment["OPEN_COMPUTER_USE_PRESS_KEY_SETTLE_MS"] == nil {
+                try adaptiveBackspace(target: target)
+            } else {
+                try InputSimulation.pressKeyWithSkyLight(key, windowID: target.windowID, pid: target.pid)
+            }
+            return try actionResult(for: query, recoveryPolicy: keyActionSnapshotRecoveryPolicy(for: keyMethod))
         }
 
         try requireBoundKeyboardFocus(snapshot)
         try InputSimulation.pressKey(key, pid: snapshot.app.pid)
         return try actionResult(for: query)
+    }
+
+    // Only unmodified backspace has a predictable caret movement. Retain the
+    // configured settle time when focus or the selection cannot be observed.
+    private func adaptiveBackspace(target: SkyKeyboardTarget) throws {
+        try SkyKeyboardDispatcher.deliver(to: target) {
+            guard let field = Self.focusedElement(pid: target.pid),
+                  stringValue(of: field, attribute: kAXRoleAttribute) == "AXTextField",
+                  let before = selectedRange(of: field), before.location > 0, before.length == 0 else {
+                return try InputSimulation.pressKey("backspace", pid: target.pid)
+            }
+            try InputSimulation.postKey("backspace", pid: target.pid)
+            _ = waitUntil(timeout: InputTiming.pressKeySettle) {
+                guard let after = selectedRange(of: field), after.length == 0,
+                      after.location >= 0, after.location < before.location,
+                      let current = Self.focusedElement(pid: target.pid) else { return false }
+                return CFEqual(field, current)
+            }
+        }
+    }
+
+    private func sequenceValueAtEnd(_ field: AXUIElement) -> String? {
+        // Classify before requesting the value, including on every poll. A
+        // transient AX failure is not evidence that the field is non-secure.
+        var subrole: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+        guard status == .noValue || status == .attributeUnsupported ||
+                (status == .success && subrole is String && !isSecureTextField(subrole: subrole as? String)) else { return nil }
+        let names = [kAXSelectedTextRangeAttribute, kAXValueAttribute]
+        var values: CFArray?
+        var range = CFRange()
+        guard AXUIElementCopyMultipleAttributeValues(field, names as CFArray, AXCopyMultipleAttributeOptions(), &values) == .success,
+              let pair = values as? [AnyObject], pair.count == 2,
+              CFGetTypeID(pair[0]) == AXValueGetTypeID(), AXValueGetType(pair[0] as! AXValue) == .cfRange,
+              AXValueGetValue(pair[0] as! AXValue, .cfRange, &range), range.length == 0,
+              let value = pair[1] as? String, range.location == value.utf16.count else { return nil }
+        return value
+    }
+
+    func inputSequence(app query: String, steps: [TextEditStep]) throws -> ToolCallResult {
+        let snapshot = try currentSnapshot(for: query)
+        guard snapshot.mode != .fixture, snapshot.windowBound, let window = snapshot.windowElement else {
+            throw ComputerUseError.stateUnavailable("input_sequence requires get_app_state with an explicit window_id.")
+        }
+        let target = try skyKeyTarget(for: snapshot)
+        var attempted = 0
+        do {
+            try SkyKeyboardDispatcher.deliver(to: target) {
+                let unavailable = ComputerUseError.stateUnavailable("Expected a focused plain text field with the caret at its end.")
+                // Chromium may publish AX focus after the synthetic key-window record.
+                // Wait only for acquisition. Once a field is bound, never switch targets.
+                var candidate: AXUIElement?
+                _ = waitUntil(timeout: 0.25) {
+                    candidate = Self.focusedElement(pid: target.pid)
+                    return candidate != nil
+                }
+                guard let field = candidate, SnapshotBuilder.belongsToWindow(field, window: window),
+                      stringValue(of: field, attribute: kAXRoleAttribute) == "AXTextField" else { throw unavailable }
+                AXUIElementSetMessagingTimeout(field, 0.1)
+                defer { AXUIElementSetMessagingTimeout(field, 0) }
+                guard let original = sequenceValueAtEnd(field), original.utf16.count <= 4096 else { throw unavailable }
+                var expected = original
+                for (index, step) in steps.enumerated() {
+                    // Text longer than one event needs a fresh focus check between chunks.
+                    let events: [TextEditStep]
+                    switch step {
+                    case .text(let text):
+                        events = InputSimulation.keyboardUnicodeChunks(for: text).map {
+                            .text(String(decoding: $0, as: UTF16.self))
+                        }
+                    case .backspace:
+                        events = [.backspace]
+                    }
+                    for event in events {
+                        try requireCurrentTextFocus(field, pid: target.pid)
+                        guard SnapshotBuilder.belongsToWindow(field, window: window) else { throw unavailable }
+                        switch event {
+                        case .text(let text):
+                            expected += text
+                            // Reject a combining sequence that would merge with pre-existing text.
+                            guard expected.hasPrefix(original) else { throw unavailable }
+                            attempted = index + 1
+                            try InputSimulation.typeText(text, pid: target.pid)
+                        case .backspace:
+                            guard expected.count > original.count else { throw unavailable }
+                            expected.removeLast()
+                            attempted = index + 1
+                            try InputSimulation.postKey("backspace", pid: target.pid)
+                        }
+                        guard waitUntil(timeout: 0.6, interval: 0.01, { sequenceValueAtEnd(field) == expected }) != nil else {
+                            throw ComputerUseError.stateUnavailable("Edit was not confirmed.")
+                        }
+                    }
+                }
+                try requireCurrentTextFocus(field, pid: target.pid)
+            }
+            return try actionResult(for: query, recoveryPolicy: .readOnly)
+        } catch {
+            guard attempted > 0 else { throw error }
+            throw ComputerUseError.stateUnavailable("input_sequence stopped after attempting step \(attempted). Effects may be partial. Inspect the field before further input; do not replay the sequence.")
+        }
     }
 
     private func requireBoundKeyboardFocus(_ snapshot: AppSnapshot) throws {
@@ -1399,6 +1498,7 @@ public final class ComputerUseService {
         text: String? = nil,
         role: String? = nil,
         exact: Bool = false,
+        labelsOnly: Bool = false,
         limit: Int = 20,
         maxNodes: Int = 500,
         windowID: CGWindowID? = nil
@@ -1414,7 +1514,8 @@ public final class ComputerUseService {
         let app = try AppDiscovery.resolveRunning(query)
         let context = try SnapshotBuilder.resolveTargetWindow(for: app, windowID: windowID)
         let criteria = TargetedAX.Criteria(text: text, exact: exact, role: role,
-                                          limit: min(100, max(1, limit)), maxNodes: min(5000, max(1, maxNodes)))
+                                          limit: min(100, max(1, limit)), maxNodes: min(5000, max(1, maxNodes)),
+                                          labelsOnly: labelsOnly)
         let result = try SnapshotBuilder.targetedSearch(criteria, in: context)
         try requireUsableComputerUseSession()
         let matches = result.records.map { registerTargetedElement(record: $0, context: context, criteria: criteria) }

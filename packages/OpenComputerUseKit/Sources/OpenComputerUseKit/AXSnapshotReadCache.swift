@@ -25,6 +25,7 @@ final class AXSnapshotReadCache: NSObject {
     private var prefetched: Set<ElementKey> = []
     private var actions: [ElementKey: [String]] = [:]
     private var settable: [ElementKey: [String: Bool]] = [:]
+    private var useRowBatch = false
     let batch: (AXUIElement) -> [String: Attribute]
     let single: (AXUIElement, String) -> (AXError, CFTypeRef?)
     let readActions: (AXUIElement) -> (AXError, [String]?)
@@ -41,6 +42,7 @@ final class AXSnapshotReadCache: NSObject {
     static func withSnapshot<T>(_ body: () throws -> T) rethrows -> T {
         let cache = ProcessInfo.processInfo.environment["OPEN_COMPUTER_USE_DISABLE_AX_READ_CACHE"] == "1"
             ? nil : AXSnapshotReadCache()
+        cache?.useRowBatch = true
         return try withCache(cache, body)
     }
 
@@ -105,7 +107,23 @@ final class AXSnapshotReadCache: NSObject {
         return (error, value)
     }
 
+    // Row summaries need text and traversal metadata, not a full control description.
+    // Missing attributes still use value(_:_:), including its secure-field guard.
+    func prepareRowText(_ element: AXUIElement) {
+        guard useRowBatch else { return }
+        let key = ElementKey(element: element)
+        guard prefetched.insert(key).inserted else { return }
+        attributes[key] = Self.readBatch(element, names: [
+            "AXRole", "AXSubrole", "AXTitle", "AXChildren", "AXPosition", "AXSize",
+            "AXRows", "AXVisibleChildren", "AXContents",
+        ])
+    }
+
     private static func readBatch(_ element: AXUIElement) -> [String: Attribute] {
+        readBatch(element, names: names)
+    }
+
+    private static func readBatch(_ element: AXUIElement, names: [String]) -> [String: Attribute] {
         var values: CFArray?
         let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(), &values)
         guard error == .success, let raw = values as? [AnyObject] else { return [:] }

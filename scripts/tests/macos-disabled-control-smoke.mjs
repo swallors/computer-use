@@ -33,7 +33,7 @@ try {
   const call = (name, args) => peer.request('tools/call', {name, arguments: {app: 'OCUDisabledFixture', ...args}});
   const tree = await call('get_app_state', {include_screenshot: false});
   assert.ok(!tree.isError, text(tree));
-  const button = text(tree).match(/(\d+) button Disabled target/)?.[1];
+  const button = text(tree).match(/(\d+) button (?:\(disabled\) )?Disabled target/)?.[1];
   const slider = text(tree).match(/(\d+) slider .*disabled-slider/)?.[1];
   assert.ok(button && slider, text(tree));
   const press = () => call('click', {element_index: button, click_method: 'accessibility'});

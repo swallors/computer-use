@@ -41,9 +41,16 @@ try {
     assert.match(output,/Item 299/);
     if(reference===undefined)reference=output;else assert.equal(output,reference,'Batching changed AX output');
   }
+  const query=JSON.parse(await call(peers[1],'query',{role:'AXButton',labels_only:true,limit:20}));
+  const cached=query.matches.find(item=>item.title==='Item 0');
+  assert.ok(cached && !('value' in cached));
   const target=reference.match(/^\s*(\d+) button Item 0(?:\s|$)/m)?.[1];assert.ok(target,reference);
   await call(peers[1],'click',{element_index:target,click_method:'accessibility'});
   await waitFor(()=>JSON.parse(readFileSync(state,'utf8')).clicks===1);
+  // The button still matches the role-only query after its title changes.
+  const stale=await peers[1].request('tools/call',{name:'click',arguments:{
+    app:'OCUAXBatchFixture',element_index:cached.index,click_method:'accessibility'}});
+  assert.ok(stale.isError && /target changed/i.test(text(stale)),text(stale));
   const fresh=await call(peers[1],'get_app_state',{include_screenshot:false,text_limit:'max'});
   assert.match(fresh,/Changed 1/);assert.doesNotMatch(fresh,/button Item 0(?:\s|$)/m);
   assert.equal(fresh,await call(peers[0],'get_app_state',{include_screenshot:false,text_limit:'max'}));

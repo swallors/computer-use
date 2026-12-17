@@ -88,6 +88,19 @@ func skyClickWindowMatchesTarget(
     skyKeyWindowMatchesTarget(windowInfo: windowInfo, windowID: windowID, pid: pid)
 }
 
+// A stale screen point can hit a different control even when the PID still matches.
+// Compare in WindowServer points, including covered and off-Space windows.
+func skyClickGeometryMatches(_ target: SkyClickTarget, info: [String: Any]?) -> Bool {
+    guard let info,
+          skyClickWindowMatchesTarget(windowInfo: [info], windowID: target.windowID, pid: target.pid),
+          let raw = info[kCGWindowBounds as String] as? NSDictionary,
+          let bounds = CGRect(dictionaryRepresentation: raw),
+          WindowCaptureGeometry.isValid(bounds) else { return false }
+    let expected = target.windowBounds
+    return abs(bounds.minX - expected.minX) < 1 && abs(bounds.minY - expected.minY) < 1
+        && abs(bounds.width - expected.width) < 1 && abs(bounds.height - expected.height) < 1
+}
+
 enum SkyClickDispatcher {
     private static let primerScreenPoint = CGPoint(x: -1, y: -1)
     private static let primerWindowPoint = CGPoint(x: -1, y: -1)
@@ -150,6 +163,10 @@ enum SkyClickDispatcher {
         do {
             for step in recipe {
                 try requireUsableComputerUseSession()
+                // Focus setup and the primer are asynchronous. Never split a down/up pair.
+                if step.kind == .down && step.pointKind == .target {
+                    try checkWindow(target)
+                }
                 let screenPoint = step.pointKind == .target ? target.screenPoint : primerScreenPoint
                 let windowPoint = step.pointKind == .target ? target.windowPoint : primerWindowPoint
                 guard let event = CGEvent(
@@ -226,14 +243,13 @@ enum SkyClickDispatcher {
                 "sky_click target app is hidden. Unhide it first; sky_click does not change window visibility."
             )
         }
-        let windowInfo = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-        guard skyClickWindowMatchesTarget(
-            windowInfo: windowInfo,
-            windowID: target.windowID,
-            pid: target.pid
-        ) else {
+        try checkWindow(target)
+    }
+
+    private static func checkWindow(_ target: SkyClickTarget) throws {
+        guard skyClickGeometryMatches(target, info: SnapshotBuilder.windowInfo(target.windowID)) else {
             throw ComputerUseError.stateUnavailable(
-                "sky_click target window no longer exists or is no longer owned by the target app. Run get_app_state again."
+                "sky_click target window changed, moved, or closed. Run get_app_state again."
             )
         }
     }

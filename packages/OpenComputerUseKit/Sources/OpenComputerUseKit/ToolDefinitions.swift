@@ -93,6 +93,10 @@ public enum ToolDefinitions {
                     "app": stringProperty(description: "App name or bundle identifier"),
                     "text": stringProperty(description: "Match text in the control's title, description or value (up to 1000 UTF-16 code units). Case-insensitive substring unless exact is true. Long fields are bounded and reported as truncated."),
                     "role": stringProperty(description: "Match this accessibility role (the AX prefix is optional, e.g. button or AXButton)"),
+                    "labels_only": [
+                        "type": "boolean",
+                        "description": "Match titles and descriptions only. Skip AXValue reads and omit values from results. Defaults to false.",
+                    ],
                     "exact": [
                         "type": "boolean",
                         "description": "Require a complete text match instead of a substring. Defaults to false. No substring retry.",
@@ -114,7 +118,8 @@ public enum ToolDefinitions {
                     "include_screenshot": ["type": "boolean", "default": true, "description": "Capture and return a screenshot. False skips capture and encoding; screenshot-coordinate actions require a fresh screenshot."],
                     "app": stringProperty(description: "App name or bundle identifier"),
                     "text_limit": textLimitProperty(description: "Maximum text characters to return. Use \"max\" for full text. Defaults to 500."),
-                    "max_tree_nodes": positiveIntegerProperty(description: "Maximum accessibility tree nodes to render. Defaults to 1200."),
+                    "max_tree_nodes": positiveIntegerProperty(description: "Maximum accessibility tree nodes to render (default 1200). Set explicitly to bypass automatic sampling of large row collections."),
+                    "max_collection_children": positiveIntegerProperty(description: "macOS only. Limit direct child entries inspected per list, table, outline or browser. With neither this nor max_tree_nodes set, collections over 128 row entries are sampled (up to 16)."),
                     "max_tree_depth": positiveIntegerProperty(description: "Maximum accessibility tree depth to render. Defaults to 64."),
                     "window_placement": stringProperty(
                         description: "keep (default) leaves the window where it is. agent_display (macOS) parks the app's window on an invisible display owned by the agent so a covered or other-Space window renders, exposes its full tree and accepts input without touching the user's Space, focus or pointer; the window disappears from the user's desktop until restore or process exit. restore puts it back.",
@@ -219,6 +224,22 @@ public enum ToolDefinitions {
                 ],
                 required: ["app", "element_index", "text"]
             )
+        ),
+        ToolDefinition(
+            name: "input_sequence",
+            description: "macOS only. After get_app_state with window_id, append plain text and edit only that addition in one focused text field. Stops on unconfirmed edits. Never replay a partial sequence.",
+            annotations: defaultAnnotations(),
+            inputSchema: objectSchema(properties: [
+                "app": stringProperty(description: "App name or bundle identifier"),
+                "steps": [
+                    "type": "array", "minItems": 1, "maxItems": 16,
+                    "description": "Each step has either text (single line, total 1024 UTF-16 units) or key (backspace).",
+                    "items": ["oneOf": [
+                        objectSchema(properties: ["text": ["type": "string", "minLength": 1]], required: ["text"]),
+                        objectSchema(properties: ["key": ["type": "string", "enum": ["backspace"]]], required: ["key"]),
+                    ]],
+                ],
+            ], required: ["app", "steps"])
         ),
         ToolDefinition(
             name: "type_text",

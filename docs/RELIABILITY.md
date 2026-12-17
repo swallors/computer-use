@@ -84,3 +84,26 @@ Locked Use Broker uses a one-second timer only when idle or awaiting manual unlo
 Known-peer heartbeat/message revalidation on macOS 14.4+ uses kernel code-hash requirements instead of repeated certificate/disk assessment on the control queue. Forwarded SCM_RIGHTS clients also enter through the signature worker pool with an eight-second deadline; cancellation releases only the borrowed descriptor after in-flight verification finishes, preventing descriptor reuse races without shutting down the caller’s live transport.
 
 Installer removal leaves StagedPlugins to authd. Installation waits only for an existing mismatched cache to disappear or match the expected signature hash, for at most 15 seconds. The smoke controller retains its verified demo after relock/dual release even if manual-unlock observation times out; that timeout remains a failed manual check.
+
+### macOS 键盘回读与点击目标
+
+设置 `OPEN_COMPUTER_USE_ACTION_READ_BACK=0` 时，`sky_key` 的 `type_text` 和 `press_key` 成功仅表示已派发，不隐式刷新索引或截图。需要据此决策时，重新查询或调用 `getAXState({includeScreenshot:false})`；涉及坐标时另取当前截图。默认原生回读保持开启。窗口移动、变大变小或归属变化导致 `sky_click` 拒绝时，先观察实际结果，不重放已发生的操作。
+
+在有权限的隔离测试桌面上，把独立构建的可执行文件路径作为参数传给 `scripts/tests/macos-text-input-smoke.mjs` 和 `scripts/tests/macos-window-targeting-smoke.mjs`。性能数据按 MCP 返回与接收端实际变化分别计时，见[分版验证记录](exec-plans/completed/20261217-input-readback.md)。
+
+### macOS 大列表与标签定位
+
+未指定节点数和集合上限时，macOS 对 AXOutline、AXList、AXTable、AXBrowser 以 AXVisibleChildren（没有时用 AXRows）为准，超过 128 项才自动抽样。每个大集合最多取 16 项，优先考虑前 4 个选中项、当前可见行，再从集合开头补足。仅保留原集合中的目标并去重。普通按钮组及仅有 AXChildren 的控件沿用原遍历。返回文本包含 large collection sampled 提示。选中项可能超过预算，抽样不保证覆盖所有可见项。
+
+需要更多内容时显式传入 `maxTreeNodes`（原生 `max_tree_nodes`，CLI `--max-tree-nodes`），即使设成 1200 也会停用自动抽样。先用较小预算，按需扩展，每次重取索引。显式大预算仍可能超过客户端超时，定向查询也受可见范围及搜索预算限制。禁止根据不完整结果推断文件不存在。用 `node scripts/tests/macos-tree-budget-smoke.mjs <binary> --adaptive` 验证默认观察。
+
+- 已知目标在文件面板的固定区域时，可用 `app.getAXState({ includeScreenshot: false, maxCollectionChildren: 4 })`。原生参数为 `max_collection_children`，CLI 为 `snapshot --max-collection-children 4`。它单独限制 AXOutline、AXList、AXTable 和 AXBrowser 各自直接检查的子项数，包括重复或跳过的条目。显式设置时覆盖自动抽样。总节点和深度上限仍然生效。此设置减少后代展开，不能限制提供方构造数组的开销。出现截断提示时，未见目标不代表目标不存在。扩大预算或定向查询，勿沿用上一次观察的行号。
+- 只按标题和描述定位可用 `app.query({ text: "Cancel", role: "button", exact: true, labelsOnly: true, limit: 2 })`。原生 `labels_only` 默认为 false。开启后查询不读取或返回 AXValue，查输入框内容、单元格值时不要开启。动作复核仍按原流程读取当前状态。仅在未截断且唯一匹配时使用返回的索引。
+- 查询索引复用原会话注册表。按钮当前标题（缺失时取描述，最多 1000 字符）改变时，即便仍满足宽泛查询，也拒绝旧索引。重新查询并检查目标，禁止自动重放。相同标题、描述变化但非空标题不变、重复控件和检查后瞬时变化仍有风险。
+- `node scripts/tests/macos-tree-budget-smoke.mjs <binary> --bounded` 验证有限展开、截断和按钮点击。不加该选项继续运行原大目录压力测试。新参数需要配套更新 JS 桥和原生程序。
+
+### macOS 文本序列
+
+使用 app.getAXState({windowId}) 绑定窗口，在普通单行 AXTextField 末尾调用 app.inputSequence([{text:"测试AB"},{key:"backspace"},{text:"Z"}])。原生 MCP 名称为 input_sequence，参数为 app 和 steps。1 至 16 步，合计最多 1024 个 UTF-16 单元，单个字符不能超过 64 单元。原字段至多 4096 单元。只允许在本次新增文本内退格。每个事件检查焦点、窗口归属并等待值及光标确认，动作后按已有回读设置返回。失焦、格式化、响应超时都可能造成部分完成，观察后再决定后续操作，不自动补发。普通快捷键、密码字段、多行和跨窗口编辑使用现有独立操作。
+
+单独 sky_key 的 backspace 可在同一文本字段光标后退时提前结束等待。设置 OPEN_COMPUTER_USE_PRESS_KEY_SETTLE_MS 可恢复指定固定延迟。光标移动不等于完整内容核验。保留点击、窗口激活及释放的原始时序。

@@ -23,16 +23,31 @@ try {
   assert.equal(build.status,0,build.stderr);
   fixture=spawn(executable,[statePath,commandPath,files],{stdio:'ignore'});await waitFor(()=>existsSync(statePath));
   native=new JsonLinePeer({command:path.resolve(process.argv[2]),args:['mcp'],env});await native.initialize();
-  for(const budget of [1200,40]) {
+  // Keep the unbounded stress case available independently of the quick path.
+  const bounded=process.argv.includes('--bounded');
+  const adaptive=process.argv.includes('--adaptive');
+  assert.ok(!(bounded && adaptive));
+  for(const budget of (adaptive?[1200]:[1200,40])) {
     const completed=state().completed;
     writeFileSync(commandPath,`open:modal:${budget}`);await waitFor(()=>state().visible);await sleep(800);
     const started=performance.now();
-    const result=await native.request('tools/call',{name:'get_app_state',arguments:{app:'OCUSheetFixture',include_screenshot:false,max_tree_nodes:budget}});
+    const result=await native.request('tools/call',{name:'get_app_state',arguments:{app:'OCUSheetFixture',include_screenshot:false,...(adaptive?{}:{max_tree_nodes:budget}),...(bounded?{max_collection_children:4}:{})}});
     const tree=text(result);assert.ok(!result.isError,tree);
+    if(bounded)assert.match(tree,/Accessibility tree truncated/);
+    if(adaptive){
+      assert.match(tree,/large collection sampled/);
+      const names=tree.match(/budget-\d+\.txt/g)??[];
+      assert.ok(names.length>0 && names.length<=16);
+      assert.equal(new Set(names).size,names.length);
+    }
     const cancel=tree.match(/^\s*(\d+) button Cancel\b/m)?.[1];
     assert.ok(cancel,`Cancel missing at budget ${budget}: ${tree.slice(0,1200)}`);
     assert.match(tree,/button.*Choose test file/);
-    const count=[...tree.matchAll(/^\s*\d+ /gm)].length;assert.ok(count<=budget);
+    // Row metadata such as "7 bytes" is unindented. Only the root has an unindented index.
+    const indexes=[...tree.matchAll(/^(0|\t+\d+) /gm)].map(match=>Number(match[1]));
+    const count=indexes.length;
+    assert.ok(count>0 && count<=budget);
+    assert.deepEqual(indexes,Array.from({length:count},(_,i)=>i));
     const action=await native.request('tools/call',{name:'click',arguments:{app:'OCUSheetFixture',element_index:cancel,click_method:'accessibility'}});
     assert.ok(!action.isError,text(action));await waitFor(()=>state().completed===completed+1);
     console.log(JSON.stringify({budget,rendered:count,elapsedMs:performance.now()-started,cancelReached:true}));
